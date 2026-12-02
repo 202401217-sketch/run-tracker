@@ -61,17 +61,14 @@ h2{font-size:14px;color:var(--mute);margin:18px 2px 8px;text-transform:uppercase
 <div id="app"></div>
 <div class="toast" id="toast"></div>
 <script>
-const GOAL = 27500;
-const STEP = 0.3;      // build-up per run while under 5 km
-const MAX_KM = 6.0;    // never ask for more than this in one run
+const GOAL = 31500;
+const START = "2026-12-10";   // this plan's first day; earlier runs count only in "Money received"
+const MAX_KM = 6.5;           // never ask for more than this in one run
 const PLAN = [
- ["2026-11-09",2.0],["2026-11-11",2.3],["2026-11-13",2.6],["2026-11-15",2.9],
- ["2026-11-17",3.2],["2026-11-19",3.5],["2026-11-21",3.8],["2026-11-23",4.1],
- ["2026-11-25",4.4],["2026-11-27",4.7],["2026-11-29",5.0,"Race day"],["2026-12-01",5.0],
- ["2026-12-03",5.0],["2026-12-05",5.2],["2026-12-07",5.2],["2026-12-09",5.4],
- ["2026-12-11",5.4],["2026-12-13",5.4]
+ ["2026-12-10",5.0],["2026-12-12",5.0],["2026-12-14",5.1],["2026-12-16",5.1],
+ ["2026-12-18",5.2],["2026-12-20",5.2],["2026-12-22",5.3],["2026-12-24",5.3],
+ ["2026-12-26",5.4],["2026-12-28",5.4],["2026-12-30",5.5],["2027-01-01",5.5,"Last run"]
 ];
-const RACE = "2026-11-29";
 let state = {logs:{},extras:[],payments:[]};
 
 // ₹200/km, but ₹500/km for any run of 5 km or more in one go
@@ -87,50 +84,40 @@ function allRuns(){
     .concat(state.extras.map(e=>({d:e.d,km:e.km})))
     .filter(r=>r.km>0).sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0);
 }
-function totals(){
+function totals(all){
   let km=0, money=0, runs=0, fives=0;
-  allRuns().forEach(({km:k})=>{ km+=k; money+=pay(k); runs++; if(k>=5) fives++; });
+  allRuns().filter(r=>all || r.d>=START).forEach(({km:k})=>{ km+=k; money+=pay(k); runs++; if(k>=5) fives++; });
   return {km,money,runs,fives};
 }
 
-// Re-plan every run still to come, starting from what you ACTUALLY ran last.
-// 1) Under 5 km: build up +0.3 km per run from your last real run.
-// 2) Race day is always 5 km.
-// 3) Once at 5 km+, every remaining run gets the same distance — just enough
-//    (min 5 km, max 6 km) to finish at ₹27,500 by 13 Dec.
+// Re-plan every run still to come from what you ACTUALLY ran.
+// Remaining runs keep the plan's shape (+100 m every two runs), shifted up or
+// down by the same amount so you finish at the goal. Never under 5 km (that's
+// where ₹500/km starts) and never over 6.5 km.
 function schedule(){
   const today = todayStr();
-  const runs = allRuns();
-  const earned = runs.reduce((s,r)=>s+pay(r.km),0);
-  let prev = runs.length ? runs[runs.length-1].km : r1(PLAN[0][1]-STEP);
-  const left = PLAN.filter(([d]) => d >= today && !(state.logs[d]>0)).map(([d]) => ({d}));
-  let rampMoney = 0, fixedMoney = 0, hold = [];
-  left.forEach(s=>{
-    if(s.d === RACE){ s.km = Math.max(5, prev >= 5 ? prev : 5); s.fixed = true; fixedMoney += pay(5); s.km = 5; prev = Math.max(prev,5); return; }
-    if(prev < 5){ s.km = r1(Math.min(5, prev + STEP)); prev = s.km; }
-    else { s.km = prev; }
-    if(s.km >= 5) hold.push(s); else rampMoney += pay(s.km);
-  });
-  const need = GOAL - earned - rampMoney - fixedMoney;
-  let level = 5, reachable = true;
-  if(hold.length){
-    level = Math.max(5, ceil1(need / (500*hold.length)));
-    if(level > MAX_KM){ level = MAX_KM; reachable = false; }
-    hold.forEach(s=>s.km = level);
-  } else if(need > 0) reachable = false;
+  const earned = totals().money;
+  const left = PLAN.filter(([d]) => d >= today && !(state.logs[d]>0)).map(([d,km]) => ({d, base:km}));
+  const need = GOAL - earned;
+  const base = r1(left.reduce((s,x)=>s+x.base,0));
+  let shift = 0;
+  if(left.length) shift = ceil1(Math.round((need/500 - base)*1000)/1000 / left.length);
+  left.forEach(s => s.km = r1(Math.min(MAX_KM, Math.max(5, s.base + shift))));
   const projected = earned + left.reduce((s,x)=>s+pay(x.km),0);
   const targets = {}; left.forEach(s=>targets[s.d]=s.km);
-  return {targets, projected, reachable, short: Math.max(0, GOAL-projected), level};
+  return {targets, projected, reachable: projected >= GOAL, short: Math.max(0, GOAL-projected)};
 }
 
 function paidTotal(){ return (state.payments||[]).reduce((s,p)=>s+p.amt,0); }
 
 function moneyCard(t, today){
+  t = totals(true);
   const got = paidTotal(), owed = Math.max(0, Math.round(t.money - got));
   let h = `<h2>Money received</h2><div class="card">
     <div class="stats"><div class="stat"><b>${rs(t.money)}</b><span>earned</span></div>
     <div class="stat"><b style="color:var(--accent)">${rs(got)}</b><span>received</span></div>
     <div class="stat"><b style="color:${owed>0?"var(--gold)":"var(--mute)"}">${rs(owed)}</b><span>still to get</span></div></div>
+    <div class="note">Includes your earlier runs from the first plan (9 Nov – 9 Dec).</div>
     <div class="extra" style="margin-top:12px"><input type="date" id="payd" value="${today}">
     ₹ <input type="number" step="1" min="1" id="paya" value="${owed>0?owed:""}" placeholder="amount" style="width:96px">
     <button onclick="addPayment()">Got paid</button></div>`;
@@ -146,7 +133,7 @@ function render(){
   const pct = Math.min(100, t.money/GOAL*100);
   const left = Math.max(0, GOAL - t.money);
   const nextIdx = PLAN.findIndex(([d]) => sc.targets[d] !== undefined);
-  let h = `<h1>🏃 5K Run Tracker</h1><div class="sub">9 Nov – 13 Dec · every alternate day · goal ${rs(GOAL)}</div>`;
+  let h = `<h1>🏃 5K Run Tracker</h1><div class="sub">10 Dec – 1 Jan · every alternate day · goal ${rs(GOAL)}</div>`;
   h += `<div class="card"><div class="money">${rs(t.money)} <small>/ ${rs(GOAL)}</small></div>
     <div class="bar"><div style="width:${pct}%"></div></div>
     <div class="note">${left>0 ? rs(left)+" to go" : "🎉 Goal reached!"} · received so far ${rs(paidTotal())}</div>
@@ -155,7 +142,7 @@ function render(){
     <div class="stat"><b>${t.fives}</b><span>5 km+ runs</span></div></div>
     <div class="proj ${sc.short>0?"bad":"good"}">${sc.short>0
       ? `⚠️ Even at ${MAX_KM} km per run you'd reach ${rs(sc.projected)} — ${rs(sc.short)} short. Add an extra 5 km+ run (worth ${rs(2500)}+) to catch up.`
-      : `✅ On track: following the plan below gets you ${rs(sc.projected)} by 13 Dec.`}</div></div>`;
+      : `✅ On track: following the plan below gets you ${rs(sc.projected)} by 1 Jan.`}</div></div>`;
   if(nextIdx>=0){
     const [d,orig,tag] = PLAN[nextIdx], km = sc.targets[d];
     const isToday = d===today;
@@ -251,7 +238,7 @@ function addPayment(){
   const d=document.getElementById("payd").value, amt=Math.round(parseFloat(document.getElementById("paya").value));
   if(!d || !(amt>0)) return toast("Pick a date and enter the amount you got");
   state.payments.push({id:Date.now().toString(36), d, amt});
-  const owed = Math.round(totals().money - paidTotal());
+  const owed = Math.round(totals(true).money - paidTotal());
   save(owed > 0 ? `Got ${rs(amt)}. Still to get: ${rs(owed)}.` : owed < 0 ? `Got ${rs(amt)}. That's ${rs(-owed)} more than you've earned so far.` : `Got ${rs(amt)}. You're fully paid up! 🎉`);
 }
 function delPayment(id){ state.payments = state.payments.filter(p=>p.id!==id); save("Payment removed"); }
