@@ -1,5 +1,5 @@
 // Offline support: cache the app files, serve from cache, refresh in background
-const CACHE = "run-tracker-v3";
+const CACHE = "run-tracker-v4";
 const FILES = ["./", "index.html", "manifest.json", "icon.svg"];
 
 self.addEventListener("install", e => {
