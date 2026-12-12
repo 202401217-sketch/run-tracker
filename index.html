@@ -54,6 +54,10 @@ h2{font-size:14px;color:var(--mute);margin:18px 2px 8px;text-transform:uppercase
 .proj{margin-top:10px;font-size:13px;padding:8px 10px;border-radius:8px}
 .proj.good{background:#12291f;color:var(--accent)}
 .proj.bad{background:#3a2226;color:var(--warn)}
+.dbar{height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0 2px}
+.dbar>div{height:100%;background:var(--accent)}
+.debt{padding:10px 0;border-top:1px solid var(--line)}
+.debt:first-of-type{border-top:0}
 .was{font-size:11px;color:var(--mute);font-weight:400;text-decoration:line-through;margin-left:4px}
 </style>
 </head>
@@ -69,7 +73,8 @@ const PLAN = [
  ["2026-12-18",5.2],["2026-12-20",5.2],["2026-12-22",5.3],["2026-12-24",5.3],
  ["2026-12-26",5.4],["2026-12-28",5.4],["2026-12-30",5.5],["2027-01-01",5.5,"Last run"]
 ];
-let state = {logs:{},extras:[],payments:[]};
+let state = {logs:{},extras:[],payments:[],debts:null};
+const DEFAULT_DEBTS = [["Dad",10000],["Credit card",2700],["Friend",2700]];
 
 // ₹200/km, but ₹500/km for any run of 5 km or more in one go
 const pay = km => km >= 5 ? km*500 : km*200;
@@ -128,6 +133,35 @@ function moneyCard(t, today){
   return h + `</div>`;
 }
 
+// ---- Debts: who you owe, what you've paid back, what's left ----
+const repaid = d => d.pays.reduce((s,p)=>s+p.amt,0);
+const debtTotals = () => { const ds=state.debts||[]; const total=ds.reduce((s,d)=>s+d.amt,0), back=ds.reduce((s,d)=>s+repaid(d),0); return {total, back, left: total-back}; };
+
+function debtCard(today){
+  const dt = debtTotals(), cash = paidTotal() - dt.back;
+  let h = `<h2>Debts</h2><div class="card">
+    <div class="stats"><div class="stat"><b>${rs(dt.total)}</b><span>total debt</span></div>
+    <div class="stat"><b style="color:var(--accent)">${rs(dt.back)}</b><span>paid back</span></div>
+    <div class="stat"><b style="color:${dt.left>0?"var(--warn)":"var(--mute)"}">${rs(dt.left)}</b><span>still owe</span></div></div>
+    <div class="note">Cash in hand (received − paid back): <b style="color:var(--text)">${rs(cash)}</b>. After clearing all debts, your ${rs(GOAL)} goal leaves you ${rs(GOAL - dt.total)}.</div>`;
+  (state.debts||[]).forEach(d=>{
+    const back = repaid(d), left = Math.max(0, d.amt - back), pct = Math.min(100, back/d.amt*100);
+    h += `<div class="debt"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div class="info"><div class="t">${d.name} ${left<=0?"✅":""}</div><div class="d">${rs(back)} of ${rs(d.amt)} paid · ${left>0?rs(left)+" left":"cleared"}</div></div>
+      ${left>0?`<input type="number" step="1" min="1" id="dp-${d.id}" value="${left}" style="width:86px"><button onclick="payDebt('${d.id}')">Pay</button>`:""}
+      <button class="ghost" onclick="delDebt('${d.id}')" title="Remove debt">✕</button></div>
+      <div class="dbar"><div style="width:${pct}%"></div></div>`;
+    d.pays.slice().sort((a,b)=>a.d<b.d?1:-1).forEach(p=>{
+      h += `<div class="d" style="font-size:12px;color:var(--mute);display:flex;justify-content:space-between;margin-top:4px">${fmtDate(p.d)} · paid ${rs(p.amt)}<a href="#" onclick="delDebtPay('${d.id}','${p.id}');return false" style="color:var(--mute)">undo</a></div>`;
+    });
+    h += `</div>`;
+  });
+  h += `<div class="extra" style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+    <input type="text" id="dn" placeholder="Who / what" style="background:#0c0e12;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 8px;font-size:15px;width:130px">
+    ₹ <input type="number" step="1" min="1" id="da" placeholder="amount" style="width:96px"><button class="ghost" onclick="addDebt()">+ Add debt</button></div>`;
+  return h + `</div>`;
+}
+
 function render(){
   const t = totals(), today = todayStr(), sc = schedule();
   const pct = Math.min(100, t.money/GOAL*100);
@@ -172,6 +206,7 @@ function render(){
   });
   h += `</div>`;
   h += moneyCard(t, today);
+  h += debtCard(today);
   h += `<h2>Extra runs</h2><div class="card"><div class="extra">
     <input type="date" id="exd" value="${today}"><input type="number" step="0.1" min="0" id="exk" placeholder="km">
     <button onclick="addExtra()">Add</button></div>`;
@@ -201,7 +236,7 @@ function exportData(){
 }
 function importData(input){
   const f=input.files[0]; if(!f) return;
-  f.text().then(t=>{ const s=JSON.parse(t); if(!s.logs||!s.extras) throw 0; s.payments = s.payments||[]; state=s; save("Backup restored"); })
+  f.text().then(t=>{ const s=JSON.parse(t); if(!s.logs||!s.extras) throw 0; s.payments = s.payments||[]; if(!s.debts) s.debts=null; state=s; seedDebts(); save("Backup restored"); })
    .catch(()=>toast("That isn't a tracker backup file"));
   input.value="";
 }
@@ -241,11 +276,33 @@ function addPayment(){
   const owed = Math.round(totals(true).money - paidTotal());
   save(owed > 0 ? `Got ${rs(amt)}. Still to get: ${rs(owed)}.` : owed < 0 ? `Got ${rs(amt)}. That's ${rs(-owed)} more than you've earned so far.` : `Got ${rs(amt)}. You're fully paid up! 🎉`);
 }
+function payDebt(id){
+  const d = state.debts.find(x=>x.id===id); if(!d) return;
+  const amt = Math.round(parseFloat(document.getElementById("dp-"+id).value));
+  if(!(amt>0)) return toast("Enter how much you paid");
+  d.pays.push({id:Date.now().toString(36), d:todayStr(), amt});
+  const left = d.amt - repaid(d), cash = paidTotal() - debtTotals().back;
+  save(`Paid ${rs(amt)} to ${d.name}. ` + (left>0 ? `${rs(left)} left to pay.` : `${d.name} is cleared! 🎉`) + (cash<0 ? ` (That's ${rs(-cash)} more than the running money you've received.)` : ""));
+}
+function delDebtPay(did, pid){ const d=state.debts.find(x=>x.id===did); if(!d) return; d.pays=d.pays.filter(p=>p.id!==pid); save("Repayment removed"); }
+function addDebt(){
+  const name=document.getElementById("dn").value.trim(), amt=Math.round(parseFloat(document.getElementById("da").value));
+  if(!name || !(amt>0)) return toast("Enter who you owe and how much");
+  state.debts.push({id:Date.now().toString(36), name, amt, pays:[]});
+  save(`Added: ${rs(amt)} owed to ${name}`);
+}
+function delDebt(id){
+  const d=state.debts.find(x=>x.id===id); if(!d) return;
+  if(delDebt._armed!==id){ delDebt._armed=id; setTimeout(()=>{ if(delDebt._armed===id) delDebt._armed=null; },3000); return toast(`Tap ✕ again to remove ${d.name}`); }
+  delDebt._armed=null; state.debts=state.debts.filter(x=>x.id!==id); save(`Removed ${d.name}`);
+}
 function delPayment(id){ state.payments = state.payments.filter(p=>p.id!==id); save("Payment removed"); }
 
 try { const ls = localStorage.getItem("runTrackerState"); if(ls) state = JSON.parse(ls); } catch(e){}
 if(!state || !state.logs) state = {logs:{},extras:[]};
 if(!state.payments) state.payments = [];
+function seedDebts(){ if(!Array.isArray(state.debts)) state.debts = DEFAULT_DEBTS.map(([name,amt],i)=>({id:"d"+i, name, amt, pays:[]})); }
+seedDebts();
 render();
 // re-render when reopened so "today" stays right
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden) render(); });
